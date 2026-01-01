@@ -1,34 +1,36 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useContext } from 'react';
 import api from '../services/api';
 import { toast } from 'react-toastify';
 import { Link } from 'react-router-dom';
 import InstitutionNavbar from '../components/InstitutionNavbar';
+import { AuthContext } from '../context/AuthContext';
 
 const InstitutionStudents = () => {
-    // Data State
+    const { user } = useContext(AuthContext);
+    const institutionType = user?.institution_type || 'UNIVERSITY';
     const [students, setStudents] = useState([]);
+    const [programs, setPrograms] = useState([]);
     const [loading, setLoading] = useState(false);
-
-    // Filter State
-    const [filters, setFilters] = useState({ session: '', department: '' });
-
-    // Enroll Form State
+    const [filters, setFilters] = useState({ session: '', department: '', classLevel: '', programId: '' });
     const [enrollData, setEnrollData] = useState({
-        nid: '',
+        identityNumber: '',
         localStudentId: '',
-        department: 'CSE',
-        session: '2024'
+        department: '',
+        session: '2024',
+        classLevel: '',
+        courseName: '',
+        programId: '',
+        enrollmentDate: new Date().toISOString().split('T')[0]
     });
 
-    // Fetch Students
     const fetchStudents = async () => {
         setLoading(true);
         try {
-            // Build query string based on filters
             const params = new URLSearchParams();
             if (filters.session) params.append('session', filters.session);
             if (filters.department) params.append('department', filters.department);
-
+            if (filters.classLevel) params.append('classLevel', filters.classLevel);
+            if (filters.programId) params.append('programId', filters.programId);
             const { data } = await api.get(`/institution/students?${params.toString()}`);
             setStudents(data);
         } catch (error) {
@@ -40,16 +42,73 @@ const InstitutionStudents = () => {
 
     useEffect(() => {
         fetchStudents();
-    }, [filters]); // Re-run when filters change
+    }, [filters]);
 
-    // Handle Enrollment
+    useEffect(() => {
+        const loadPrograms = async () => {
+            if (!['UNIVERSITY', 'TRAINING_CENTRE'].includes(institutionType)) {
+                setPrograms([]);
+                return;
+            }
+            try {
+                const { data } = await api.get('/programs/mine');
+                setPrograms(data || []);
+            } catch (_) {
+                setPrograms([]);
+            }
+        };
+        loadPrograms();
+    }, [institutionType]);
+
     const handleEnroll = async (e) => {
         e.preventDefault();
+        if (!enrollData.enrollmentDate) {
+            toast.error('Enrollment date is required.');
+            return;
+        }
+        if (['UNIVERSITY', 'TECHNICAL'].includes(institutionType) && !enrollData.department.trim()) {
+            toast.error('Department is required for this institution type.');
+            return;
+        }
+        if (['HIGH_SCHOOL', 'COLLEGE', 'MADRASAH'].includes(institutionType) && !enrollData.classLevel.trim()) {
+            toast.error('Class/Level is required for this institution type.');
+            return;
+        }
+        if (institutionType === 'TRAINING_CENTRE' && !enrollData.courseName.trim()) {
+            toast.error('Course name is required for this institution type.');
+            return;
+        }
+        if (['UNIVERSITY', 'TRAINING_CENTRE'].includes(institutionType) && !enrollData.programId) {
+            toast.error('Please select an approved program.');
+            return;
+        }
+        const payload = {
+            identityNumber: enrollData.identityNumber,
+            localStudentId: enrollData.localStudentId,
+            enrollmentDate: enrollData.enrollmentDate,
+            session: enrollData.session
+        };
+        if (['UNIVERSITY', 'TECHNICAL'].includes(institutionType)) {
+            payload.department = enrollData.department;
+        }
+        if (['HIGH_SCHOOL', 'COLLEGE', 'MADRASAH'].includes(institutionType)) {
+            payload.classLevel = enrollData.classLevel;
+        }
+        if (institutionType === 'TRAINING_CENTRE') {
+            payload.courseName = enrollData.courseName;
+        }
+        if (['UNIVERSITY', 'TRAINING_CENTRE'].includes(institutionType)) {
+            payload.programId = enrollData.programId;
+        }
+
         try {
-            await api.post('/institution/enroll', enrollData);
-            toast.success('Student Enrolled Successfully!');
-            // Reset form and refresh list
-            setEnrollData({ ...enrollData, nid: '', localStudentId: '' });
+            await api.post('/institution/enroll', payload);
+            toast.success('Student enrolled successfully');
+            setEnrollData({
+                ...enrollData,
+                identityNumber: '',
+                localStudentId: ''
+            });
             fetchStudents();
         } catch (error) {
             toast.error(error.response?.data?.message || 'Enrollment Failed');
@@ -57,132 +116,201 @@ const InstitutionStudents = () => {
     };
 
     return (
-        <div className="min-h-screen bg-gray-50">
-            <InstitutionNavbar /> {/* <--- Add this at the top */}
-            <div className="p-8">
-                {/* ... rest of your page content ... */}
-                <div className="min-h-screen bg-gray-50 p-8">
-                    <div className="max-w-6xl mx-auto">
-                        {/* Header with Back Button */}
-                        <div className="flex justify-between items-center mb-8">
-                            <h1 className="text-2xl font-bold text-gray-800">Student Registry & Enrollment</h1>
-                            <Link to="/institution-dashboard" className="text-blue-600 hover:underline">← Back to Dashboard</Link>
+        <div className="min-h-screen bg-slate-50">
+            <InstitutionNavbar />
+            <div className="max-w-6xl mx-auto py-10 px-6">
+                <div className="flex justify-between items-center mb-8">
+                    <div>
+                        <h1 className="text-2xl font-bold text-navy">Student Registry and Enrollment</h1>
+                        <p className="text-muted text-sm">Search, enroll, and manage linked students.</p>
+                    </div>
+                    <Link to="/institution-dashboard" className="text-navy font-semibold underline">
+                        {'<- Back to Dashboard'}
+                    </Link>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                    <div className="surface p-6 h-fit">
+                        <h2 className="text-lg font-bold text-navy mb-4">Enroll Existing Student</h2>
+                        <form onSubmit={handleEnroll} className="space-y-4">
+                            <div>
+                                <label className="form-label">Student NID / Birth Certificate</label>
+                                <input
+                                    type="text"
+                                    className="form-input mt-2"
+                                    placeholder="e.g. 1234567890"
+                                    value={enrollData.identityNumber}
+                                    onChange={(e) => setEnrollData({ ...enrollData, identityNumber: e.target.value })}
+                                    required
+                                />
+                            </div>
+                            <div>
+                                <label className="form-label">Local Student ID</label>
+                                <input
+                                    type="text"
+                                    className="form-input mt-2"
+                                    placeholder="e.g. CSE-2024-001"
+                                    value={enrollData.localStudentId}
+                                    onChange={(e) => setEnrollData({ ...enrollData, localStudentId: e.target.value })}
+                                    required
+                                />
+                            </div>
+                            <div className="grid grid-cols-2 gap-3">
+                                <div>
+                                    <label className="form-label">Enrollment Date</label>
+                                    <input
+                                        type="date"
+                                        className="form-input mt-2"
+                                        value={enrollData.enrollmentDate}
+                                        onChange={(e) => setEnrollData({ ...enrollData, enrollmentDate: e.target.value })}
+                                        required
+                                    />
+                                </div>
+                                <div>
+                                    <label className="form-label">Session</label>
+                                    <input
+                                        type="text"
+                                        className="form-input mt-2"
+                                        value={enrollData.session}
+                                        onChange={(e) => setEnrollData({ ...enrollData, session: e.target.value })}
+                                    />
+                                </div>
+                            </div>
+
+                            {['UNIVERSITY', 'TECHNICAL'].includes(institutionType) && (
+                                <div>
+                                    <label className="form-label">Department</label>
+                                    <input
+                                        type="text"
+                                        className="form-input mt-2"
+                                        value={enrollData.department}
+                                        onChange={(e) => setEnrollData({ ...enrollData, department: e.target.value })}
+                                        required
+                                    />
+                                </div>
+                            )}
+
+                            {['HIGH_SCHOOL', 'COLLEGE', 'MADRASAH'].includes(institutionType) && (
+                                <div>
+                                    <label className="form-label">Class / Level</label>
+                                    <input
+                                        type="text"
+                                        className="form-input mt-2"
+                                        value={enrollData.classLevel}
+                                        onChange={(e) => setEnrollData({ ...enrollData, classLevel: e.target.value })}
+                                        required
+                                    />
+                                </div>
+                            )}
+
+                            {institutionType === 'TRAINING_CENTRE' && (
+                                <div>
+                                    <label className="form-label">Course Name</label>
+                                    <input
+                                        type="text"
+                                        className="form-input mt-2"
+                                        value={enrollData.courseName}
+                                        onChange={(e) => setEnrollData({ ...enrollData, courseName: e.target.value })}
+                                        required
+                                    />
+                                </div>
+                            )}
+
+                            {['UNIVERSITY', 'TRAINING_CENTRE'].includes(institutionType) && (
+                                <div>
+                                    <label className="form-label">Approved Program</label>
+                                    <select
+                                        className="form-select mt-2 bg-white"
+                                        value={enrollData.programId}
+                                        onChange={(e) => setEnrollData({ ...enrollData, programId: e.target.value })}
+                                        disabled={programs.length === 0}
+                                        required
+                                    >
+                                        <option value="">Select program</option>
+                                        {programs.map((p) => (
+                                            <option key={p.program_id} value={p.program_id}>{p.program_name}</option>
+                                        ))}
+                                    </select>
+                                    {programs.length === 0 && (
+                                        <p className="text-xs text-muted mt-2">No approved programs yet. Request one from Programs.</p>
+                                    )}
+                                </div>
+                            )}
+                            <button className="btn-primary w-full">Link Student</button>
+                        </form>
+                    </div>
+
+                    <div className="lg:col-span-2 space-y-4">
+                        <div className="surface-soft p-4 flex flex-wrap gap-3 items-center">
+                            <span className="text-xs font-bold uppercase text-muted">Filters</span>
+                            <input
+                                type="text"
+                                placeholder="Session (e.g. 2024)"
+                                className="form-input max-w-[150px]"
+                                onChange={(e) => setFilters({ ...filters, session: e.target.value })}
+                            />
+                            <input
+                                type="text"
+                                placeholder="Department"
+                                className="form-input max-w-[150px]"
+                                onChange={(e) => setFilters({ ...filters, department: e.target.value })}
+                            />
+                            <input
+                                type="text"
+                                placeholder="Class / Level"
+                                className="form-input max-w-[150px]"
+                                onChange={(e) => setFilters({ ...filters, classLevel: e.target.value })}
+                            />
+                            <input
+                                type="text"
+                                placeholder="Program ID"
+                                className="form-input max-w-[150px]"
+                                onChange={(e) => setFilters({ ...filters, programId: e.target.value })}
+                            />
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-
-                            {/* LEFT: Enrollment Form */}
-                            <div className="bg-white p-6 rounded-lg shadow h-fit">
-                                <h2 className="text-lg font-bold mb-4 border-b pb-2">Enroll Existing Student</h2>
-                                <form onSubmit={handleEnroll}>
-                                    <div className="mb-3">
-                                        <label className="block text-sm text-gray-600 mb-1">Student NID (National ID)</label>
-                                        <input
-                                            type="text"
-                                            className="w-full p-2 border rounded"
-                                            placeholder="e.g. 123456789"
-                                            value={enrollData.nid}
-                                            onChange={(e) => setEnrollData({ ...enrollData, nid: e.target.value })}
-                                            required
-                                        />
-                                    </div>
-                                    <div className="mb-3">
-                                        <label className="block text-sm text-gray-600 mb-1">Local Student ID (Your Uni ID)</label>
-                                        <input
-                                            type="text"
-                                            className="w-full p-2 border rounded"
-                                            placeholder="e.g. 2024-1-60-010"
-                                            value={enrollData.localStudentId}
-                                            onChange={(e) => setEnrollData({ ...enrollData, localStudentId: e.target.value })}
-                                            required
-                                        />
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-2 mb-4">
-                                        <div>
-                                            <label className="block text-sm text-gray-600 mb-1">Department</label>
-                                            <input
-                                                type="text"
-                                                className="w-full p-2 border rounded"
-                                                value={enrollData.department}
-                                                onChange={(e) => setEnrollData({ ...enrollData, department: e.target.value })}
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="block text-sm text-gray-600 mb-1">Session</label>
-                                            <input
-                                                type="text"
-                                                className="w-full p-2 border rounded"
-                                                value={enrollData.session}
-                                                onChange={(e) => setEnrollData({ ...enrollData, session: e.target.value })}
-                                            />
-                                        </div>
-                                    </div>
-                                    <button className="w-full bg-blue-600 text-white py-2 rounded font-bold hover:bg-blue-700 transition">
-                                        Link Student
-                                    </button>
-                                </form>
-                            </div>
-
-                            {/* RIGHT: Student List & Filters */}
-                            <div className="md:col-span-2">
-                                {/* Filters */}
-                                <div className="bg-white p-4 rounded-lg shadow mb-4 flex gap-4 items-center">
-                                    <span className="font-bold text-gray-600 text-sm">Filter By:</span>
-                                    <input
-                                        type="text"
-                                        placeholder="Year (e.g. 2024)"
-                                        className="border p-2 rounded text-sm"
-                                        onChange={(e) => setFilters({ ...filters, session: e.target.value })}
-                                    />
-                                    <input
-                                        type="text"
-                                        placeholder="Dept (e.g. CSE)"
-                                        className="border p-2 rounded text-sm"
-                                        onChange={(e) => setFilters({ ...filters, department: e.target.value })}
-                                    />
-                                </div>
-
-                                {/* Table */}
-                                <div className="bg-white rounded-lg shadow overflow-hidden">
-                                    <table className="w-full text-left">
-                                        <thead className="bg-gray-100 text-gray-600 text-sm uppercase">
-                                            <tr>
-                                                <th className="p-3">Photo</th>
-                                                <th className="p-3">Full Name</th>
-                                                <th className="p-3">Local ID</th>
-                                                <th className="p-3">Dept / Session</th>
+                        <div className="surface overflow-hidden">
+                            <table className="w-full text-left">
+                                <thead className="bg-slate-100 text-xs uppercase text-slate-500">
+                                    <tr>
+                                        <th className="p-3">Photo</th>
+                                        <th className="p-3">Full Name</th>
+                                        <th className="p-3">Local ID</th>
+                                        <th className="p-3">Dept / Session</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {loading ? (
+                                        <tr><td colSpan="4" className="p-4 text-center text-muted">Loading...</td></tr>
+                                    ) : students.length === 0 ? (
+                                        <tr><td colSpan="4" className="p-8 text-center text-muted">No students found for this filter.</td></tr>
+                                    ) : (
+                                        students.map((student, idx) => (
+                                            <tr key={idx} className="border-b border-slate-100 hover:bg-slate-50">
+                                                <td className="p-3">
+                                                    {student.photo_path ? (
+                                                        <img
+                                                            src={`http://localhost:5000${student.photo_path}`}
+                                                            className="w-8 h-8 rounded-full object-cover"
+                                                        />
+                                                    ) : (
+                                                        <span className="text-muted text-xs">N/A</span>
+                                                    )}
+                                                </td>
+                                                <td className="p-3 font-medium text-slate-800">{student.full_name}</td>
+                                                <td className="p-3 font-mono text-navy">{student.local_student_id}</td>
+                                                <td className="p-3 text-sm text-muted">{student.department} ({student.session_year})</td>
                                             </tr>
-                                        </thead>
-                                        <tbody>
-                                            {loading ? (
-                                                <tr><td colSpan="4" className="p-4 text-center">Loading...</td></tr>
-                                            ) : students.length === 0 ? (
-                                                <tr><td colSpan="4" className="p-8 text-center text-gray-400">No students found for this filter.</td></tr>
-                                            ) : (
-                                                students.map((student, idx) => (
-                                                    <tr key={idx} className="border-b hover:bg-gray-50">
-                                                        <td className="p-3">
-                                                            {student.photo_url ? (
-                                                                <img src={`http://localhost:5000${student.photo_url}`} className="w-8 h-8 rounded-full object-cover" />
-                                                            ) : (<span>👤</span>)}
-                                                        </td>
-                                                        <td className="p-3 font-medium">{student.full_name}</td>
-                                                        <td className="p-3 font-mono text-blue-600">{student.local_student_id}</td>
-                                                        <td className="p-3 text-sm text-gray-600">{student.department} ({student.session_year})</td>
-                                                    </tr>
-                                                ))
-                                            )}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
+                                        ))
+                                    )}
+                                </tbody>
+                            </table>
                         </div>
                     </div>
                 </div>
             </div>
         </div>
-    )
+    );
 };
 
 export default InstitutionStudents;
-

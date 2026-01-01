@@ -12,32 +12,24 @@ const InstitutionNavbar = () => {
     };
 
     return (
-        <nav className="bg-blue-900 text-white shadow-lg">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-                <div className="flex items-center justify-between h-16">
-                    <div className="flex items-center">
-                        <Link to="/institution-dashboard" className="text-xl font-bold tracking-wider">
-                            🏛️ {user?.institution_name || 'Institute Portal'}
-                        </Link>
-                        <div className="ml-10 flex items-baseline space-x-4">
-                            <Link to="/institution-dashboard" className="hover:bg-blue-700 px-3 py-2 rounded-md text-sm font-medium">
-                                Dashboard
-                            </Link>
-                            <Link to="/institution-students" className="hover:bg-blue-700 px-3 py-2 rounded-md text-sm font-medium">
-                                My Students (Enroll)
-                            </Link>
-                            <Link to="/issue-certificate" className="hover:bg-blue-700 px-3 py-2 rounded-md text-sm font-medium">
-                                Issue Certificate
-                            </Link>
-                        </div>
+        <nav className="bg-navy text-white shadow-lg">
+            <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+                <div className="flex items-center gap-8">
+                    <Link to="/institution-dashboard" className="text-lg font-bold tracking-wide">
+                        EduAuth {user?.institution_name || 'Institution Portal'}
+                    </Link>
+                    <div className="hidden lg:flex items-center gap-3 text-sm text-white/80">
+                        <Link to="/institution-dashboard" className="hover:text-white">Dashboard</Link>
+                        <Link to="/institution-students" className="hover:text-white">Students</Link>
+                        <Link to="/issue-certificate" className="hover:text-white">Issue Certificate</Link>
+                        <Link to="/institution-programs" className="hover:text-white">Programs</Link>
+                        <Link to="/institution-issues" className="hover:text-white">Issues</Link>
+                        <Link to="/institution-profile" className="hover:text-white">Profile</Link>
                     </div>
-                    <button 
-                        onClick={handleLogout} 
-                        className="bg-red-500 hover:bg-red-600 px-4 py-2 rounded text-sm font-bold"
-                    >
-                        Logout
-                    </button>
                 </div>
+                <button onClick={handleLogout} className="btn-danger text-sm">
+                    Logout
+                </button>
             </div>
         </nav>
     );

@@ -17,6 +17,7 @@ const adminOnly = (req, res, next) => {
 router.get('/pending', protect, adminOnly, adminController.getPendingUsers); // ?type=student/institution
 router.get('/institutions', protect, adminOnly, adminController.getActiveInstitutions);
 router.put('/approve/:userId', protect, adminOnly, adminController.approveUser);
+router.put('/reject/:userId', protect, adminOnly, adminController.rejectUser);
 router.put('/permission/:userId', protect, adminOnly, adminController.toggleIssuePermission);
 router.get('/profile-requests', protect, adminOnly, adminController.getProfileRequests);
 router.post('/profile-requests/:requestId/decision', protect, adminOnly, adminController.reviewProfileRequest);

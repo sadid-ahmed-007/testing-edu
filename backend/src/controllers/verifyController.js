@@ -1,13 +1,31 @@
 const db = require('../config/db');
+const { computeCheckDigit } = require('../services/serialService');
 
 const verifyCertificate = async (req, res) => {
-    const { hash } = req.params; // Get hash from URL
+    const { hash } = req.params; // could be serial or hash
+    const raw = String(hash || '').trim();
+    const normalized = raw.toUpperCase().replace(/\s/g, '');
+    const isSerial = /^[0-9A-Z]{7}$/.test(normalized);
+    const isHash = /^[0-9a-fA-F]{64}$/.test(raw);
+
+    if (!isSerial && !isHash) {
+        return res.status(400).json({ valid: false, message: 'Invalid certificate identifier format.' });
+    }
+
+    if (isSerial) {
+        const base = normalized.slice(0, 6);
+        const check = normalized.slice(6);
+        if (computeCheckDigit(base) !== check) {
+            return res.status(400).json({ valid: false, message: 'Invalid serial check digit.' });
+        }
+    }
 
     const connection = await db.getConnection();
     try {
-        // SQL Query: specific join to get readable names instead of UUIDs
         const query = `
             SELECT 
+                c.certificate_id,
+                c.serial,
                 c.certificate_hash,
                 c.credential_name,
                 c.certificate_type,
@@ -16,35 +34,49 @@ const verifyCertificate = async (req, res) => {
                 c.grade_gpa,
                 c.metadata,
                 c.status,
-                s.full_name as student_name,
-                s.identity_number_hash as identity_hash,
-                s.identity_type,
-                st.photo_url,
+                c.sharing_enabled,
+                CONCAT(s.first_name, ' ', s.last_name) AS student_name,
+                s.identity_hash,
+                s.primary_identity_type,
+                s.photo_path,
                 i.institution_name as issuer_name,
                 i.institution_type
             FROM certificates c
-            JOIN students st ON c.student_id = st.student_id
-            JOIN student_identities s ON st.identity_id = s.identity_id
+            JOIN students s ON c.student_id = s.student_id
             JOIN institutions i ON c.issuer_id = i.institution_id
-            WHERE c.certificate_hash = ?
+            WHERE ${isSerial ? 'UPPER(c.serial) = UPPER(?)' : 'c.certificate_hash = ?'}
         `;
 
-        const [results] = await connection.execute(query, [hash]);
+        const identifier = isSerial ? normalized : raw;
+        const [results] = await connection.execute(query, [identifier]);
 
         if (results.length === 0) {
             return res.status(404).json({ 
                 valid: false, 
-                message: 'Certificate not found or invalid hash.' 
+                message: 'Certificate not found or invalid identifier.' 
             });
         }
 
         const cert = results[0];
 
-        // Automatic Audit Log (Bonus: Tracking who verified it)
+        const ipAddress = req.headers['x-forwarded-for'] || req.ip || null;
+
+        if (!cert.sharing_enabled) {
+            await connection.execute(
+                `INSERT INTO verification_logs (log_id, certificate_id, verifier_type, verification_result, ip_address) 
+                 VALUES (UUID(), ?, 'public', 'private', ?)`,
+                [cert.certificate_id, ipAddress]
+            );
+            return res.status(403).json({
+                valid: false,
+                message: 'Certificate is private.'
+            });
+        }
+
         await connection.execute(
-            `INSERT INTO verification_logs (log_id, certificate_id, verifier_type, verification_result) 
-             VALUES (UUID(), (SELECT certificate_id FROM certificates WHERE certificate_hash = ?), 'public', 'valid')`,
-            [hash]
+            `INSERT INTO verification_logs (log_id, certificate_id, verifier_type, verification_result, ip_address) 
+             VALUES (UUID(), ?, 'public', 'valid', ?)`,
+            [cert.certificate_id, ipAddress]
         );
 
         res.json({

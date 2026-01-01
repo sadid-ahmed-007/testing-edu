@@ -1,3 +1,226 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  --navy: #0B1F3B;
+  --navy-dark: #08172C;
+  --accent: #3F51B5;
+  --bg: #F8FAFC;
+  --surface: #FFFFFF;
+  --border: #D1D5DB;
+  --text: #0F172A;
+  --text-muted: #475569;
+  --success: #15803D;
+  --warning: #B45309;
+  --error: #B91C1C;
+  --info: #2563EB;
+}
+
+body {
+  font-family: 'Source Sans 3', sans-serif;
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+h1, h2, h3, h4 {
+  font-family: 'Playfair Display', serif;
+}
+
+.app-shell {
+  position: relative;
+  min-height: 100vh;
+  background:
+    radial-gradient(900px 450px at -10% -20%, rgba(63, 81, 181, 0.18), transparent 60%),
+    radial-gradient(700px 420px at 110% 0%, rgba(21, 128, 61, 0.12), transparent 55%),
+    linear-gradient(180deg, #F8FAFC 0%, #F1F5F9 100%);
+  overflow: hidden;
+}
+
+.app-shell::before,
+.app-shell::after {
+  content: '';
+  position: absolute;
+  width: 420px;
+  height: 420px;
+  border-radius: 999px;
+  background: rgba(63, 81, 181, 0.08);
+  filter: blur(0);
+  z-index: 0;
+}
+
+.app-shell::before {
+  top: -180px;
+  left: -160px;
+}
+
+.app-shell::after {
+  bottom: -220px;
+  right: -180px;
+  background: rgba(11, 31, 59, 0.08);
+}
+
+.surface {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.08);
+}
+
+.surface-soft {
+  background: #F1F5F9;
+  border: 1px solid #E2E8F0;
+  border-radius: 18px;
+}
+
+.bg-navy {
+  background: var(--navy);
+}
+
+.bg-navy-dark {
+  background: var(--navy-dark);
+}
+
+.text-navy {
+  color: var(--navy);
+}
+
+.text-muted {
+  color: var(--text-muted);
+}
+
+.border-navy {
+  border-color: var(--navy);
+}
+
+.btn-primary {
+  background: var(--navy);
+  color: #fff;
+  border-radius: 12px;
+  font-weight: 700;
+  padding: 0.75rem 1.25rem;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+.btn-primary:hover {
+  background: var(--navy-dark);
+  box-shadow: 0 12px 30px rgba(11, 31, 59, 0.2);
+  transform: translateY(-1px);
+}
+
+.btn-outline {
+  border: 1px solid var(--navy);
+  color: var(--navy);
+  border-radius: 12px;
+  font-weight: 700;
+  padding: 0.75rem 1.25rem;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.btn-outline:hover {
+  background: rgba(11, 31, 59, 0.08);
+}
+
+.btn-outline-light {
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #fff;
+}
+
+.btn-outline-light:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.btn-soft {
+  background: #EEF2FF;
+  color: #1E1B4B;
+  border-radius: 10px;
+  font-weight: 600;
+  padding: 0.6rem 1rem;
+}
+
+.btn-danger {
+  background: var(--error);
+  color: #fff;
+  border-radius: 12px;
+  font-weight: 700;
+  padding: 0.6rem 1rem;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 999px;
+  padding: 0.3rem 0.75rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.badge-success {
+  background: rgba(21, 128, 61, 0.12);
+  color: var(--success);
+}
+
+.badge-warning {
+  background: rgba(180, 83, 9, 0.12);
+  color: var(--warning);
+}
+
+.badge-info {
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--info);
+}
+
+.form-label {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.form-input,
+.form-select,
+.form-textarea {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  padding: 0.7rem 0.9rem;
+  background: #fff;
+  color: var(--text);
+  transition: border 0.2s ease, box-shadow 0.2s ease;
+}
+
+input:not([type="file"]):not([type="checkbox"]):not([type="radio"]),
+select,
+textarea {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--text);
+}
+
+input:not([type="file"]):not([type="checkbox"]):not([type="radio"]):focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(63, 81, 181, 0.16);
+}
+
+.fade-up {
+  animation: fadeUp 0.6s ease both;
+}
+
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

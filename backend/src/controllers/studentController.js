@@ -1,17 +1,19 @@
 const db = require('../config/db');
-const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { v4: uuidv4 } = require('uuid');
+const bcrypt = require('bcryptjs');
+const { validatePassword } = require('../services/authService');
 const { sendProfileRequestReceivedEmail } = require('../services/emailService');
+const {
+    hashIdentity,
+    encryptValue,
+    decryptValue,
+    normalizeIdentityNumber,
+    isValidIdentityNumberForType
+} = require('../utils/cryptoUtils');
 
 const allowedIdentityTypes = new Set(['nid', 'birth_certificate']);
-
-const hashIdentityNumber = (identityNumber) => {
-    const normalized = String(identityNumber || '').trim();
-    if (!normalized) {
-        return null;
-    }
-    return crypto.createHash('sha256').update(normalized).digest('hex');
-};
 
 const getMyCertificates = async (req, res) => {
     const userId = req.user?.user_id; // From JWT token
@@ -22,16 +24,15 @@ const getMyCertificates = async (req, res) => {
 
     const connection = await db.getConnection();
     try {
-        // 1. Get all certs linked to this user's student profile
-        // We join 'students' to link user_id -> student_id
-        // We join 'institutions' to show who issued it
         const query = `
             SELECT 
+                c.serial,
                 c.certificate_hash,
                 c.credential_name,
                 c.certificate_type,
                 c.issue_date,
                 c.status,
+                c.sharing_enabled,
                 i.institution_name
             FROM certificates c
             JOIN students s ON c.student_id = s.student_id
@@ -67,16 +68,19 @@ const getMyProfile = async (req, res) => {
         const [rows] = await connection.execute(
             `SELECT 
                 u.email,
-                si.full_name,
-                si.date_of_birth,
-                si.identity_type,
-                si.identity_number_hash,
-                si.phone,
-                si.address,
-                st.photo_url
+                s.first_name,
+                s.middle_name,
+                s.last_name,
+                s.date_of_birth,
+                s.primary_identity_type,
+                s.identity_hash,
+                s.identity_encrypted,
+                s.identity_iv,
+                s.phone,
+                s.present_address,
+                s.photo_path
              FROM users u
-             JOIN student_identities si ON u.user_id = si.user_id
-             JOIN students st ON u.user_id = st.user_id
+             JOIN students s ON u.user_id = s.user_id
              WHERE u.user_id = ?`,
             [userId]
         );
@@ -87,32 +91,104 @@ const getMyProfile = async (req, res) => {
 
         const profile = rows[0];
         const [pendingRows] = await connection.execute(
-            `SELECT request_id, requested_at
+            `SELECT request_id, created_at
              FROM profile_update_requests
              WHERE user_id = ? AND status = 'pending'
-             ORDER BY requested_at DESC
+             ORDER BY created_at DESC
              LIMIT 1`,
             [userId]
         );
 
+        let identityNumber = null;
+        try {
+            identityNumber = decryptValue(profile.identity_encrypted, profile.identity_iv);
+        } catch (e) {
+            identityNumber = null;
+        }
+
         res.json({
             profile: {
                 email: profile.email,
-                full_name: profile.full_name,
+                full_name: [profile.first_name, profile.middle_name, profile.last_name].filter(Boolean).join(' ').trim(),
                 date_of_birth: profile.date_of_birth
                     ? profile.date_of_birth.toISOString().split('T')[0]
                     : null,
-                identity_type: profile.identity_type,
-                identity_number_hash: profile.identity_number_hash,
+                identity_type: profile.primary_identity_type,
+                identity_hash: profile.identity_hash,
+                identity_number: identityNumber,
                 phone: profile.phone,
-                address: profile.address,
-                photo_url: profile.photo_url
+                address: profile.present_address,
+                photo_url: profile.photo_path
             },
             pendingRequest: pendingRows.length > 0 ? pendingRows[0] : null
         });
     } catch (error) {
         console.error('Profile Load Error:', error);
         res.status(500).json({ message: 'Server error fetching profile' });
+    } finally {
+        connection.release();
+    }
+};
+
+const getMyEnrollments = async (req, res) => {
+    const userId = req.user?.user_id;
+    if (!userId) {
+        return res.status(401).json({ message: 'Unauthorized' });
+    }
+    const connection = await db.getConnection();
+    try {
+        const [rows] = await connection.execute(
+            `SELECT i.institution_name,
+                    i.institution_type,
+                    ie.local_student_id,
+                    ie.department,
+                    ie.session_year
+             FROM institution_enrollments ie
+             JOIN institutions i ON ie.institution_id = i.institution_id
+             JOIN students s ON ie.student_id = s.student_id
+             WHERE s.user_id = ?`,
+            [userId]
+        );
+        res.json(rows);
+    } catch (error) {
+        console.error('Enrollment Load Error:', error);
+        res.status(500).json({ message: 'Failed to load enrollments' });
+    } finally {
+        connection.release();
+    }
+};
+
+const getMyProfileRequests = async (req, res) => {
+    const userId = req.user?.user_id;
+    if (!userId) {
+        return res.status(401).json({ message: 'Unauthorized' });
+    }
+    const connection = await db.getConnection();
+    try {
+        const [rows] = await connection.execute(
+            `SELECT request_id,
+                    status,
+                    created_at,
+                    reviewed_at,
+                    admin_comment,
+                    requested_first_name,
+                    requested_middle_name,
+                    requested_last_name,
+                    requested_date_of_birth,
+                    requested_identity_type,
+                    requested_identity_hash,
+                    requested_father_name,
+                    requested_mother_name,
+                    requested_address
+             FROM profile_update_requests
+             WHERE user_id = ?
+             ORDER BY created_at DESC`,
+            [userId]
+        );
+        res.json(rows);
+    } catch (error) {
+        console.error('Profile Requests Load Error:', error);
+        res.status(500).json({ message: 'Failed to load profile requests' });
     } finally {
         connection.release();
     }
@@ -127,21 +203,24 @@ const updateMyContact = async (req, res) => {
         return res.status(401).json({ message: 'Unauthorized' });
     }
 
-    if (!phone && !address) {
-        return res.status(400).json({ message: 'Phone or address is required' });
+    if (!phone) {
+        return res.status(400).json({ message: 'Phone number is required.' });
+    }
+
+    if (address) {
+        return res.status(400).json({ message: 'Address changes require admin approval. Use a profile request.' });
     }
 
     const connection = await db.getConnection();
     try {
         await connection.execute(
-            `UPDATE student_identities
-             SET phone = COALESCE(?, phone),
-                 address = COALESCE(?, address)
+            `UPDATE students
+             SET phone = ?, updated_at = NOW()
              WHERE user_id = ?`,
-            [phone || null, address || null, userId]
+            [phone, userId]
         );
 
-        res.json({ message: 'Contact details updated' });
+        res.json({ message: 'Phone number updated' });
     } catch (error) {
         console.error('Contact Update Error:', error);
         res.status(500).json({ message: 'Failed to update contact details' });
@@ -157,10 +236,16 @@ const submitProfileRequest = async (req, res) => {
     }
 
     const {
-        fullName,
+        firstName,
+        middleName,
+        lastName,
         dob,
         identityType,
-        identityNumber
+        identityNumber,
+        fatherName,
+        motherName,
+        address,
+        reason
     } = req.body;
 
     const proofFile = req.files?.proofDocument?.[0];
@@ -182,14 +267,21 @@ const submitProfileRequest = async (req, res) => {
 
         const [currentRows] = await connection.execute(
             `SELECT 
-                si.identity_id,
-                si.full_name,
-                si.date_of_birth,
-                si.identity_type,
-                si.identity_number_hash,
+                s.student_id,
+                s.first_name,
+                s.middle_name,
+                s.last_name,
+                s.date_of_birth,
+                s.primary_identity_type,
+                s.identity_hash,
+                s.identity_encrypted,
+                s.identity_iv,
+                s.father_name,
+                s.mother_name,
+                s.present_address,
                 u.email
              FROM users u
-             JOIN student_identities si ON u.user_id = si.user_id
+             JOIN students s ON u.user_id = s.user_id
              WHERE u.user_id = ?`,
             [userId]
         );
@@ -203,86 +295,112 @@ const submitProfileRequest = async (req, res) => {
             ? current.date_of_birth.toISOString().split('T')[0]
             : null;
 
-        const normalizedFullName = typeof fullName === 'string' ? fullName.trim() : '';
-        const normalizedDob = typeof dob === 'string' ? dob.trim() : '';
-        const normalizedIdentityType = typeof identityType === 'string' ? identityType.trim() : '';
-        const normalizedIdentityNumber = typeof identityNumber === 'string' ? identityNumber.trim() : '';
+        const nf = (v) => (typeof v === 'string' ? v.trim() : '');
+        const requestedFirst = nf(firstName);
+        const requestedMiddle = nf(middleName);
+        const requestedLast = nf(lastName);
+        const requestedDob = nf(dob);
+        const requestedIdentityType = nf(identityType).toLowerCase();
+        const requestedIdentityNumber = nf(identityNumber);
+        const requestedFather = nf(fatherName);
+        const requestedMother = nf(motherName);
+        const requestedAddress = nf(address);
+        const requestReason = nf(reason);
 
-        if (normalizedIdentityType && !allowedIdentityTypes.has(normalizedIdentityType)) {
+        if (!requestReason || requestReason.length < 20) {
+            return res.status(400).json({ message: 'Reason must be at least 20 characters.' });
+        }
+
+        if (requestedIdentityType && !allowedIdentityTypes.has(requestedIdentityType)) {
             return res.status(400).json({ message: 'Invalid identity type' });
         }
 
-        if (normalizedIdentityType && normalizedIdentityType !== current.identity_type && !normalizedIdentityNumber) {
+        const changes = {};
+        if (requestedFirst && requestedFirst !== current.first_name) changes.requested_first_name = requestedFirst;
+        if (requestedMiddle && requestedMiddle !== (current.middle_name || '')) changes.requested_middle_name = requestedMiddle;
+        if (requestedLast && requestedLast !== current.last_name) changes.requested_last_name = requestedLast;
+        if (requestedDob && requestedDob !== currentDob) changes.requested_date_of_birth = requestedDob;
+        if (requestedFather && requestedFather !== current.father_name) changes.requested_father_name = requestedFather;
+        if (requestedMother && requestedMother !== current.mother_name) changes.requested_mother_name = requestedMother;
+        if (requestedAddress && requestedAddress !== (current.present_address || '')) changes.requested_address = requestedAddress;
+
+        let requestedIdentityHash = null;
+        let requestedEncrypted = null;
+        let requestedIv = null;
+        let requestedPrimaryType = null;
+
+        if (requestedIdentityType && requestedIdentityType !== current.primary_identity_type && !requestedIdentityNumber) {
             return res.status(400).json({ message: 'Identity number is required when changing identity type.' });
         }
 
-        let proposedFullName = null;
-        let proposedDob = null;
-        let proposedIdentityType = null;
-        let proposedIdentityHash = null;
-
-        if (normalizedFullName && normalizedFullName !== current.full_name) {
-            proposedFullName = normalizedFullName;
-        }
-
-        if (normalizedDob && normalizedDob !== currentDob) {
-            proposedDob = normalizedDob;
-        }
-
-        if (normalizedIdentityNumber) {
-            const hashed = hashIdentityNumber(normalizedIdentityNumber);
-            if (!hashed) {
+        if (requestedIdentityNumber) {
+            const identityTypeForValidation = requestedIdentityType || current.primary_identity_type;
+            if (!isValidIdentityNumberForType(identityTypeForValidation, requestedIdentityNumber)) {
+                return res.status(400).json({ message: 'Invalid identity number format.' });
+            }
+            const normalizedIdentity = normalizeIdentityNumber(requestedIdentityNumber);
+            requestedIdentityHash = hashIdentity(normalizedIdentity);
+            if (!requestedIdentityHash) {
                 return res.status(400).json({ message: 'Invalid identity number' });
             }
-            if (hashed !== current.identity_number_hash) {
+            if (requestedIdentityHash !== current.identity_hash) {
                 const [existing] = await connection.execute(
-                    `SELECT user_id
-                     FROM student_identities
-                     WHERE identity_number_hash = ? AND user_id <> ?`,
-                    [hashed, userId]
+                    `SELECT user_id FROM students WHERE identity_hash = ? AND user_id <> ?`,
+                    [requestedIdentityHash, userId]
                 );
                 if (existing.length > 0) {
                     return res.status(409).json({ message: 'This identity number is already registered.' });
                 }
-                proposedIdentityHash = hashed;
+                const encrypted = encryptValue(normalizedIdentity);
+                requestedEncrypted = encrypted.encrypted;
+                requestedIv = encrypted.iv;
+                requestedPrimaryType = requestedIdentityType || current.primary_identity_type;
             }
-
-            if (normalizedIdentityType && normalizedIdentityType !== current.identity_type) {
-                proposedIdentityType = normalizedIdentityType;
-            } else if (proposedIdentityHash) {
-                proposedIdentityType = normalizedIdentityType || current.identity_type;
-            }
-        } else if (normalizedIdentityType && normalizedIdentityType !== current.identity_type) {
-            proposedIdentityType = normalizedIdentityType;
+        } else if (requestedIdentityType && requestedIdentityType !== current.primary_identity_type) {
+            requestedPrimaryType = requestedIdentityType;
         }
 
-        const proposedPhotoUrl = photoFile ? `/uploads/${photoFile.filename}` : null;
-        const requiresProof = Boolean(proposedFullName || proposedDob || proposedIdentityHash || proposedIdentityType);
+        const requestedPhotoPath = photoFile ? `/uploads/${photoFile.filename}` : null;
         const proofPath = proofFile ? `/uploads/${proofFile.filename}` : null;
 
+        const requiresProof =
+            requestedFirst || requestedMiddle || requestedLast || requestedDob ||
+            requestedFather || requestedMother || requestedAddress ||
+            requestedIdentityHash || requestedPrimaryType;
+
         if (requiresProof && !proofPath) {
-            return res.status(400).json({ message: 'Proof document is required for name, DOB, or ID changes.' });
+            return res.status(400).json({ message: 'Proof document is required for sensitive changes.' });
         }
 
-        if (!proposedFullName && !proposedDob && !proposedIdentityHash && !proposedIdentityType && !proposedPhotoUrl) {
+        if (Object.keys(changes).length === 0 &&
+            !requestedIdentityHash && !requestedPrimaryType && !requestedPhotoPath) {
             return res.status(400).json({ message: 'No changes detected.' });
         }
 
         const requestId = uuidv4();
         await connection.execute(
             `INSERT INTO profile_update_requests
-            (request_id, user_id, identity_id, status, proposed_full_name, proposed_date_of_birth, proposed_identity_type,
-             proposed_identity_number_hash, proposed_photo_url, proof_document_path)
-            VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+            (request_id, student_id, user_id, status, requested_first_name, requested_middle_name, requested_last_name,
+             requested_date_of_birth, requested_identity_type, requested_identity_hash, requested_identity_encrypted, requested_identity_iv,
+             requested_father_name, requested_mother_name, requested_address, requested_photo_path, reason, proof_document_path)
+            VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 requestId,
+                current.student_id,
                 userId,
-                current.identity_id,
-                proposedFullName,
-                proposedDob,
-                proposedIdentityType,
-                proposedIdentityHash,
-                proposedPhotoUrl,
+                changes.requested_first_name || null,
+                changes.requested_middle_name || null,
+                changes.requested_last_name || null,
+                changes.requested_date_of_birth || null,
+                requestedPrimaryType || null,
+                requestedIdentityHash || null,
+                requestedEncrypted || null,
+                requestedIv || null,
+                changes.requested_father_name || null,
+                changes.requested_mother_name || null,
+                changes.requested_address || null,
+                requestedPhotoPath,
+                requestReason,
                 proofPath
             ]
         );
@@ -290,7 +408,7 @@ const submitProfileRequest = async (req, res) => {
         try {
             await sendProfileRequestReceivedEmail({
                 to: current.email,
-                studentName: current.full_name
+                studentName: [current.first_name, current.last_name].join(' ')
             });
         } catch (emailError) {
             console.error('Profile request email failed:', emailError);
@@ -305,4 +423,89 @@ const submitProfileRequest = async (req, res) => {
     }
 };
 
-module.exports = { getMyCertificates, getMyProfile, updateMyContact, submitProfileRequest };
+const changePassword = async (req, res) => {
+    const userId = req.user?.user_id;
+    const { currentPassword, newPassword } = req.body;
+    if (!userId) return res.status(401).json({ message: 'Unauthorized' });
+    if (!currentPassword || !newPassword) return res.status(400).json({ message: 'Current and new password are required' });
+    if (!validatePassword(newPassword)) {
+        return res.status(400).json({ message: 'Password must be at least 8 chars with upper, lower, number, special.' });
+    }
+
+    const connection = await db.getConnection();
+    try {
+        const [rows] = await connection.execute(
+            'SELECT password_hash FROM users WHERE user_id = ?',
+            [userId]
+        );
+        if (rows.length === 0) return res.status(404).json({ message: 'User not found' });
+
+        const isMatch = await bcrypt.compare(currentPassword, rows[0].password_hash);
+        if (!isMatch) return res.status(400).json({ message: 'Current password is incorrect' });
+
+        const hashed = await bcrypt.hash(newPassword, 12);
+        await connection.execute(
+            'UPDATE users SET password_hash = ?, password_changed_at = NOW(), failed_login_attempts = 0, locked_until = NULL WHERE user_id = ?',
+            [hashed, userId]
+        );
+        res.json({ message: 'Password changed successfully' });
+    } catch (error) {
+        console.error('Change password error:', error);
+        res.status(500).json({ message: 'Failed to change password' });
+    } finally {
+        connection.release();
+    }
+};
+
+const updateMyPhoto = async (req, res) => {
+    const userId = req.user?.user_id;
+    if (!userId) {
+        return res.status(401).json({ message: 'Unauthorized' });
+    }
+
+    const file = req.file || req.files?.photo?.[0];
+    if (!file) {
+        return res.status(400).json({ message: 'Photo file is required.' });
+    }
+
+    const newPhotoPath = `/uploads/${file.filename}`;
+    const connection = await db.getConnection();
+    try {
+        const [rows] = await connection.execute(
+            'SELECT photo_path FROM students WHERE user_id = ?',
+            [userId]
+        );
+        if (rows.length === 0) {
+            return res.status(404).json({ message: 'Profile not found' });
+        }
+        const oldPath = rows[0].photo_path;
+        await connection.execute(
+            'UPDATE students SET photo_path = ?, updated_at = NOW() WHERE user_id = ?',
+            [newPhotoPath, userId]
+        );
+
+        if (oldPath && oldPath.startsWith('/uploads/')) {
+            const oldFilename = oldPath.replace('/uploads/', '');
+            const absolutePath = path.join(__dirname, '../../uploads', oldFilename);
+            fs.unlink(absolutePath, () => {});
+        }
+
+        res.json({ message: 'Photo updated', photo_url: newPhotoPath });
+    } catch (error) {
+        console.error('Photo update error:', error);
+        res.status(500).json({ message: 'Failed to update photo' });
+    } finally {
+        connection.release();
+    }
+};
+
+module.exports = {
+    getMyCertificates,
+    getMyProfile,
+    getMyEnrollments,
+    getMyProfileRequests,
+    updateMyContact,
+    submitProfileRequest,
+    changePassword,
+    updateMyPhoto
+};

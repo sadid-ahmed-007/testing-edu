@@ -18,4 +18,11 @@ router.get('/me',
     certificateController.getMyCertificates
 );
 
+// Toggle sharing (student)
+router.patch('/sharing', 
+    protect, 
+    authorize('student'),
+    certificateController.toggleSharing
+);
+
 module.exports = router;

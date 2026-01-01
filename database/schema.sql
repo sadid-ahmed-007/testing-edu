@@ -1,231 +1,307 @@
--- ============================================
--- EduAuth Registry - Source of Truth Schema
--- ============================================
+-- =========================================================
+-- EduAuth Registry - Production Schema (Source of Truth)
+-- =========================================================
+-- This script rebuilds the database. Run in a clean environment:
+--   mysql -u root -p < database/schema.sql
+-- =========================================================
 
--- 1. CLEAN SLATE
 DROP DATABASE IF EXISTS eduauth_registry;
 CREATE DATABASE eduauth_registry CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE eduauth_registry;
 
--- ============================================
--- CORE AUTHENTICATION
--- ============================================
+-- =========================================================
+-- CORE AUTH & SECURITY
+-- =========================================================
 
--- Table 1: users
 CREATE TABLE users (
-  user_id VARCHAR(255) NOT NULL,
+  user_id CHAR(36) NOT NULL,
   email VARCHAR(255) NOT NULL,
   password_hash VARCHAR(255) NOT NULL,
-  role ENUM('student', 'institution', 'authority', 'recruiter', 'admin') NOT NULL,
-  status ENUM('active', 'suspended', 'pending', 'rejected') NOT NULL DEFAULT 'pending',
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  last_login DATETIME NULL,
+  password_changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  role ENUM('admin','student','institution') NOT NULL,
+  status ENUM('pending','active','suspended','rejected') NOT NULL DEFAULT 'pending',
   email_verified TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  last_login DATETIME NULL,
   failed_login_attempts TINYINT NOT NULL DEFAULT 0,
   locked_until DATETIME NULL,
   PRIMARY KEY (user_id),
-  UNIQUE KEY idx_users_email (email),
+  UNIQUE KEY uk_users_email (email),
   KEY idx_users_role (role)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ============================================
--- PROFILES & IDENTITIES
--- ============================================
-
--- Table 2: student_identities (Sensitive Data)
-CREATE TABLE student_identities (
-  identity_id VARCHAR(255) NOT NULL,
-  user_id VARCHAR(255) NOT NULL,
-  identity_type ENUM('nid', 'birth_certificate') DEFAULT 'nid',
-  identity_number_hash VARCHAR(255) NOT NULL,
-  full_name VARCHAR(255) NOT NULL,
-  date_of_birth DATE NOT NULL,
-  gender ENUM('male', 'female', 'other') NULL,
-  phone VARCHAR(20) NULL,
-  address TEXT NULL,
-  verification_document_path VARCHAR(500) NULL,
-  identity_verified TINYINT(1) NOT NULL DEFAULT 0,
-  verified_by VARCHAR(255) NULL,
-  verified_at DATETIME NULL,
+CREATE TABLE admins (
+  admin_id CHAR(36) NOT NULL,
+  user_id CHAR(36) NOT NULL,
+  full_name VARCHAR(255) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (identity_id),
-  UNIQUE KEY idx_identity_user (user_id),
-  UNIQUE KEY idx_identity_hash (identity_number_hash),
-  KEY idx_identity_verified_by (verified_by),
-  CONSTRAINT fk_identity_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
-  CONSTRAINT fk_identity_verified_by FOREIGN KEY (verified_by) REFERENCES users(user_id) ON DELETE SET NULL
+  PRIMARY KEY (admin_id),
+  UNIQUE KEY uk_admin_user (user_id),
+  CONSTRAINT fk_admin_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Table 3: students (Public Profile)
+CREATE TABLE email_verification_tokens (
+  token_id CHAR(36) NOT NULL,
+  user_id CHAR(36) NOT NULL,
+  token VARCHAR(255) NOT NULL,
+  expires_at DATETIME NOT NULL,
+  used_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (token_id),
+  UNIQUE KEY uk_email_token (token),
+  CONSTRAINT fk_email_token_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE password_reset_tokens (
+  token_id CHAR(36) NOT NULL,
+  user_id CHAR(36) NOT NULL,
+  token VARCHAR(255) NOT NULL,
+  expires_at DATETIME NOT NULL,
+  used_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (token_id),
+  UNIQUE KEY uk_reset_token (token),
+  CONSTRAINT fk_reset_token_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- =========================================================
+-- STUDENT PROFILE & IDENTITY
+-- =========================================================
+
 CREATE TABLE students (
-  student_id VARCHAR(255) NOT NULL,
-  identity_id VARCHAR(255) NOT NULL,
-  user_id VARCHAR(255) NOT NULL,
-  student_number VARCHAR(50) NULL,
-  photo_url VARCHAR(255) NULL,
-  profile_visibility ENUM('public', 'private', 'recruiter_only') NOT NULL DEFAULT 'private',
-  allow_recruiter_contact TINYINT(1) NOT NULL DEFAULT 0,
+  student_id CHAR(36) NOT NULL,
+  user_id CHAR(36) NOT NULL,
+  first_name VARCHAR(100) NOT NULL,
+  middle_name VARCHAR(100) NULL,
+  last_name VARCHAR(100) NOT NULL,
+  date_of_birth DATE NOT NULL,
+  father_name VARCHAR(255) NOT NULL,
+  mother_name VARCHAR(255) NOT NULL,
+  primary_identity_type ENUM('nid','birth_certificate') NOT NULL,
+  identity_hash VARCHAR(255) NOT NULL,
+  identity_encrypted VARBINARY(512) NOT NULL,
+  identity_iv VARBINARY(32) NOT NULL,
+  identity_document_path VARCHAR(500) NOT NULL,
+  phone VARCHAR(20) NOT NULL,
+  present_address TEXT NOT NULL,
+  photo_path VARCHAR(500) NULL,
+  sharing_enabled TINYINT(1) NOT NULL DEFAULT 1,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (student_id),
-  UNIQUE KEY idx_student_identity (identity_id),
-  UNIQUE KEY idx_student_user (user_id),
-  CONSTRAINT fk_student_identity FOREIGN KEY (identity_id) REFERENCES student_identities(identity_id) ON DELETE CASCADE,
-  CONSTRAINT fk_student_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+  UNIQUE KEY uk_students_user (user_id),
+  UNIQUE KEY uk_students_identity (identity_hash),
+  CONSTRAINT fk_students_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Table 3b: profile_update_requests (Admin-controlled changes)
 CREATE TABLE profile_update_requests (
-  request_id VARCHAR(255) NOT NULL,
-  user_id VARCHAR(255) NOT NULL,
-  identity_id VARCHAR(255) NOT NULL,
-  status ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
-  proposed_full_name VARCHAR(255) NULL,
-  proposed_date_of_birth DATE NULL,
-  proposed_identity_type ENUM('nid', 'birth_certificate') NULL,
-  proposed_identity_number_hash VARCHAR(255) NULL,
-  proposed_photo_url VARCHAR(255) NULL,
-  proof_document_path VARCHAR(500) NULL,
-  requested_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  request_id CHAR(36) NOT NULL,
+  student_id CHAR(36) NOT NULL,
+  user_id CHAR(36) NOT NULL,
+  status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+  requested_first_name VARCHAR(100) NULL,
+  requested_middle_name VARCHAR(100) NULL,
+  requested_last_name VARCHAR(100) NULL,
+  requested_date_of_birth DATE NULL,
+  requested_identity_type ENUM('nid','birth_certificate') NULL,
+  requested_identity_hash VARCHAR(255) NULL,
+  requested_identity_encrypted VARBINARY(512) NULL,
+  requested_identity_iv VARBINARY(32) NULL,
+  requested_father_name VARCHAR(255) NULL,
+  requested_mother_name VARCHAR(255) NULL,
+  requested_address TEXT NULL,
+  requested_photo_path VARCHAR(500) NULL,
+  reason TEXT NOT NULL,
+  proof_document_path VARCHAR(500) NOT NULL,
+  admin_comment TEXT NULL,
+  reviewed_by CHAR(36) NULL,
   reviewed_at DATETIME NULL,
-  reviewed_by VARCHAR(255) NULL,
-  reviewer_comment TEXT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (request_id),
-  KEY idx_profile_request_user (user_id),
-  KEY idx_profile_request_status (status),
-  KEY idx_profile_request_reviewer (reviewed_by),
-  CONSTRAINT fk_profile_request_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
-  CONSTRAINT fk_profile_request_identity FOREIGN KEY (identity_id) REFERENCES student_identities(identity_id) ON DELETE CASCADE,
-  CONSTRAINT fk_profile_request_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(user_id) ON DELETE SET NULL
+  KEY idx_profile_requests_status (status),
+  KEY idx_profile_requests_student (student_id),
+  CONSTRAINT fk_profile_requests_student FOREIGN KEY (student_id) REFERENCES students(student_id) ON DELETE CASCADE,
+  CONSTRAINT fk_profile_requests_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+  CONSTRAINT fk_profile_requests_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(user_id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Table 4: institutions (University/Board)
+-- =========================================================
+-- INSTITUTIONS & PROGRAMS
+-- =========================================================
+
 CREATE TABLE institutions (
-  institution_id VARCHAR(255) NOT NULL,
-  user_id VARCHAR(255) NOT NULL,
+  institution_id CHAR(36) NOT NULL,
+  user_id CHAR(36) NOT NULL,
   institution_name VARCHAR(255) NOT NULL,
-  institution_type ENUM('university', 'college', 'polytechnic', 'vocational_school', 'training_center', 'board') NOT NULL,
-  registration_number VARCHAR(100) NOT NULL,
-  address TEXT NULL,
-  website VARCHAR(255) NULL,
+  institution_type ENUM('HIGH_SCHOOL','COLLEGE','TECHNICAL','MADRASAH','UNIVERSITY','TRAINING_CENTRE') NOT NULL,
+  board ENUM('COMILLA','DHAKA','DINAJPUR','JESSORE','MYMENSINGH','RAJSHAHI','SYLHET','MADRASAH','TECHNICAL') NULL,
+  eiin VARCHAR(6) NULL,
+  registration_number VARCHAR(50) NULL,
+  authority_name VARCHAR(255) NULL,
+  authority_title VARCHAR(100) NOT NULL,
+  authority_signature_path VARCHAR(500) NULL,
+  phone VARCHAR(20) NOT NULL,
   contact_email VARCHAR(255) NULL,
-  can_issue_certificates BOOLEAN DEFAULT TRUE,
-  status ENUM('pending', 'approved', 'rejected') DEFAULT 'pending',
-  is_verified TINYINT(1) NOT NULL DEFAULT 0,
-  verified_by VARCHAR(255) NULL,
-  verified_at DATETIME NULL,
+  address TEXT NOT NULL,
+  can_issue TINYINT(1) NOT NULL DEFAULT 0,
+  status ENUM('pending','approved','rejected','suspended') NOT NULL DEFAULT 'pending',
+  approval_reason TEXT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (institution_id),
-  UNIQUE KEY idx_institution_user (user_id),
-  UNIQUE KEY idx_institution_reg (registration_number),
-  KEY idx_institution_verified_by (verified_by),
-  CONSTRAINT fk_institution_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
-  CONSTRAINT fk_institution_verified_by FOREIGN KEY (verified_by) REFERENCES users(user_id) ON DELETE SET NULL
+  UNIQUE KEY uk_institution_user (user_id),
+  UNIQUE KEY uk_institution_eiin (eiin),
+  UNIQUE KEY uk_institution_registration (registration_number),
+  CONSTRAINT fk_institution_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Table 5: recruiters
-CREATE TABLE recruiters (
-  recruiter_id VARCHAR(255) NOT NULL,
-  user_id VARCHAR(255) NOT NULL,
-  company_name VARCHAR(255) NOT NULL,
-  company_registration VARCHAR(100) NULL,
-  industry VARCHAR(100) NULL,
-  contact_person VARCHAR(255) NULL,
-  contact_email VARCHAR(255) NULL,
-  contact_phone VARCHAR(20) NULL,
-  is_verified TINYINT(1) NOT NULL DEFAULT 0,
-  verified_by VARCHAR(255) NULL,
-  verified_at DATETIME NULL,
+CREATE TABLE institution_programs (
+  program_id CHAR(36) NOT NULL,
+  institution_id CHAR(36) NOT NULL,
+  program_name VARCHAR(255) NOT NULL,
+  program_type ENUM('degree','training','skill') NOT NULL,
+  description TEXT NULL,
+  status ENUM('approved','revoked') NOT NULL DEFAULT 'approved',
+  approved_at DATETIME NULL,
+  revoked_reason TEXT NULL,
+  revoked_by CHAR(36) NULL,
+  revoked_at DATETIME NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (recruiter_id),
-  UNIQUE KEY idx_recruiter_user (user_id),
-  KEY idx_recruiter_verified_by (verified_by),
-  CONSTRAINT fk_recruiter_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
-  CONSTRAINT fk_recruiter_verified_by FOREIGN KEY (verified_by) REFERENCES users(user_id) ON DELETE SET NULL
+  PRIMARY KEY (program_id),
+  KEY idx_program_institution (institution_id),
+  CONSTRAINT fk_program_institution FOREIGN KEY (institution_id) REFERENCES institutions(institution_id) ON DELETE CASCADE,
+  CONSTRAINT fk_program_revoker FOREIGN KEY (revoked_by) REFERENCES users(user_id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ============================================
--- ACADEMIC REGISTRY & CERTIFICATES
--- ============================================
+CREATE TABLE program_requests (
+  request_id CHAR(36) NOT NULL,
+  institution_id CHAR(36) NOT NULL,
+  program_name VARCHAR(255) NOT NULL,
+  program_type ENUM('degree','training','skill') NOT NULL,
+  description TEXT NULL,
+  supporting_document_path VARCHAR(500) NULL,
+  status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+  reviewed_by CHAR(36) NULL,
+  reviewed_at DATETIME NULL,
+  reviewer_comment TEXT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (request_id),
+  KEY idx_program_requests_status (status),
+  CONSTRAINT fk_program_request_institution FOREIGN KEY (institution_id) REFERENCES institutions(institution_id) ON DELETE CASCADE,
+  CONSTRAINT fk_program_request_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(user_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Table 6: institution_enrollments
+-- =========================================================
+-- ENROLLMENT & CERTIFICATES
+-- =========================================================
+
 CREATE TABLE institution_enrollments (
-  enrollment_id INT AUTO_INCREMENT PRIMARY KEY,
-  institution_id VARCHAR(255) NOT NULL,
-  student_id VARCHAR(255) NOT NULL,
+  enrollment_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  institution_id CHAR(36) NOT NULL,
+  student_id CHAR(36) NOT NULL,
   local_student_id VARCHAR(50) NOT NULL,
-  department VARCHAR(100) NOT NULL,
-  session_year VARCHAR(20) NOT NULL,
-  UNIQUE KEY idx_enrollment_institution_student (institution_id, student_id),
-  UNIQUE KEY idx_enrollment_institution_local (institution_id, local_student_id),
-  FOREIGN KEY (institution_id) REFERENCES institutions(institution_id) ON DELETE CASCADE,
-  FOREIGN KEY (student_id) REFERENCES students(student_id) ON DELETE CASCADE
+  enrollment_date DATE NOT NULL,
+  department VARCHAR(100) NULL,
+  class_level VARCHAR(50) NULL,
+  course_name VARCHAR(100) NULL,
+  program_id CHAR(36) NULL,
+  session_year VARCHAR(20) NULL,
+  metadata JSON NULL,
+  PRIMARY KEY (enrollment_id),
+  UNIQUE KEY uk_enrollment_institution_student (institution_id, student_id),
+  UNIQUE KEY uk_enrollment_institution_local (institution_id, local_student_id),
+  CONSTRAINT fk_enrollment_institution FOREIGN KEY (institution_id) REFERENCES institutions(institution_id) ON DELETE CASCADE,
+  CONSTRAINT fk_enrollment_student FOREIGN KEY (student_id) REFERENCES students(student_id) ON DELETE CASCADE,
+  CONSTRAINT fk_enrollment_program FOREIGN KEY (program_id) REFERENCES institution_programs(program_id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Table 7: certificates
+CREATE TABLE certificate_sequences (
+  sequence_number BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (sequence_number)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE certificates (
-  certificate_id VARCHAR(255) NOT NULL,
-  student_id VARCHAR(255) NOT NULL,
-  issuer_id VARCHAR(255) NOT NULL,
-  certificate_type VARCHAR(50) NOT NULL,
+  certificate_id CHAR(36) NOT NULL,
+  sequence_number BIGINT UNSIGNED NOT NULL,
+  serial CHAR(7) NOT NULL,
+  student_id CHAR(36) NOT NULL,
+  issuer_id CHAR(36) NOT NULL,
+  program_id CHAR(36) NULL,
+  certificate_type VARCHAR(100) NOT NULL,
   credential_name VARCHAR(255) NOT NULL,
   field_of_study VARCHAR(255) NULL,
   issue_date DATE NOT NULL,
   expiry_date DATE NULL,
-  grade_gpa VARCHAR(20) NULL,
+  grade_gpa DECIMAL(4,2) NULL,
   certificate_hash VARCHAR(255) NOT NULL,
   metadata JSON NULL,
-  status ENUM('active', 'revoked', 'pending') NOT NULL DEFAULT 'active',
+  sharing_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  status ENUM('active','revoked','pending') NOT NULL DEFAULT 'active',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (certificate_id),
-  UNIQUE KEY idx_certificate_hash (certificate_hash),
-  CONSTRAINT fk_certificate_student FOREIGN KEY (student_id) REFERENCES students(student_id) ON DELETE CASCADE,
-  CONSTRAINT fk_certificate_issuer FOREIGN KEY (issuer_id) REFERENCES institutions(institution_id) ON DELETE CASCADE
+  UNIQUE KEY uk_certificates_serial (serial),
+  UNIQUE KEY uk_certificates_sequence (sequence_number),
+  UNIQUE KEY uk_certificates_hash (certificate_hash),
+  KEY idx_certificates_student (student_id),
+  KEY idx_certificates_issuer (issuer_id),
+  CONSTRAINT fk_certificates_sequence FOREIGN KEY (sequence_number) REFERENCES certificate_sequences(sequence_number),
+  CONSTRAINT fk_certificates_student FOREIGN KEY (student_id) REFERENCES students(student_id) ON DELETE CASCADE,
+  CONSTRAINT fk_certificates_issuer FOREIGN KEY (issuer_id) REFERENCES institutions(institution_id) ON DELETE CASCADE,
+  CONSTRAINT fk_certificates_program FOREIGN KEY (program_id) REFERENCES institution_programs(program_id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Table 8: approval_requests (Certificate approvals)
-CREATE TABLE approval_requests (
-  request_id VARCHAR(255) NOT NULL,
-  certificate_id VARCHAR(255) NOT NULL,
-  institution_id VARCHAR(255) NOT NULL,
-  student_id VARCHAR(255) NOT NULL,
-  request_status ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
-  submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (request_id),
-  CONSTRAINT fk_approval_cert FOREIGN KEY (certificate_id) REFERENCES certificates(certificate_id) ON DELETE CASCADE,
-  CONSTRAINT fk_approval_institution FOREIGN KEY (institution_id) REFERENCES institutions(institution_id) ON DELETE CASCADE,
-  CONSTRAINT fk_approval_student FOREIGN KEY (student_id) REFERENCES students(student_id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- ============================================
--- LOGS & SETTINGS
--- ============================================
-
--- Table 9: verification_logs
 CREATE TABLE verification_logs (
-  log_id VARCHAR(255) NOT NULL,
-  certificate_id VARCHAR(255) NOT NULL,
-  verifier_type ENUM('public', 'recruiter', 'institution') NOT NULL DEFAULT 'public',
-  verification_result ENUM('valid', 'invalid') NOT NULL,
+  log_id CHAR(36) NOT NULL,
+  certificate_id CHAR(36) NOT NULL,
+  verifier_type ENUM('public','recruiter','institution') NOT NULL DEFAULT 'public',
+  verification_result ENUM('valid','invalid','private') NOT NULL,
   ip_address VARCHAR(45) NULL,
   verified_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (log_id),
-  CONSTRAINT fk_ver_log_cert FOREIGN KEY (certificate_id) REFERENCES certificates(certificate_id) ON DELETE CASCADE
+  KEY idx_verification_cert (certificate_id),
+  CONSTRAINT fk_verification_cert FOREIGN KEY (certificate_id) REFERENCES certificates(certificate_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Table 10: audit_logs
-CREATE TABLE audit_logs (
-  log_id VARCHAR(255) NOT NULL,
-  user_id VARCHAR(255) NULL,
+-- =========================================================
+-- REQUESTS, LOGS, SUPPORT
+-- =========================================================
+
+CREATE TABLE issue_reports (
+  issue_id CHAR(36) NOT NULL,
+  reporter_user_id CHAR(36) NOT NULL,
+  issue_type ENUM('certificate','info','access','technical','other') NOT NULL,
+  description TEXT NOT NULL,
+  attachment_paths JSON NULL,
+  ticket_number VARCHAR(20) NOT NULL,
+  status ENUM('new','in_progress','resolved','closed') NOT NULL DEFAULT 'new',
+  resolved_by CHAR(36) NULL,
+  resolved_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (issue_id),
+  UNIQUE KEY uk_issue_ticket (ticket_number),
+  KEY idx_issue_reporter (reporter_user_id),
+  CONSTRAINT fk_issue_reporter FOREIGN KEY (reporter_user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+  CONSTRAINT fk_issue_resolver FOREIGN KEY (resolved_by) REFERENCES users(user_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE activity_logs (
+  log_id CHAR(36) NOT NULL,
+  actor_user_id CHAR(36) NULL,
   action_type VARCHAR(100) NOT NULL,
-  action_result ENUM('success', 'failure') NOT NULL,
-  ip_address VARCHAR(45) NULL,
-  timestamp DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  entity_type VARCHAR(100) NULL,
+  entity_id CHAR(36) NULL,
+  details JSON NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (log_id),
-  KEY idx_audit_user (user_id),
-  CONSTRAINT fk_audit_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE SET NULL
+  KEY idx_activity_actor (actor_user_id),
+  CONSTRAINT fk_activity_actor FOREIGN KEY (actor_user_id) REFERENCES users(user_id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Table 11: system_settings
 CREATE TABLE system_settings (
   setting_key VARCHAR(100) NOT NULL,
   setting_value TEXT NOT NULL,
@@ -233,18 +309,27 @@ CREATE TABLE system_settings (
   PRIMARY KEY (setting_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Insert Default Settings
 INSERT INTO system_settings (setting_key, setting_value, description) VALUES
 ('max_login_attempts', '5', 'Lock account after 5 failed tries'),
-('recruiter_approval_required', 'true', 'Recruiters must be approved by Admin');
+('login_rate_limit', '5/15m', 'Maximum login attempts in 15 minutes'),
+('api_rate_limit', '100/15m', 'API calls per 15 minutes'),
+('verify_rate_limit', '20/1m', 'Verify endpoint per minute');
 
--- Seed Super Admin (password: admin123)
-INSERT INTO users (user_id, email, password_hash, role, status, email_verified)
+-- =========================================================
+-- SEED SUPER ADMIN (email: eduauthregistry@gmail.com, password: admin)
+-- bcrypt 12 rounds hash: $2b$12$LqlScToZO6isyV.bkHIRQ.xFQI1Nwg3sA6FIzGhvd/fp0PPE8A2QK
+-- =========================================================
+
+SET @admin_user_id = UUID();
+INSERT INTO users (user_id, email, password_hash, password_changed_at, role, status, email_verified)
 VALUES (
-  UUID(),
-  'admin@ugc.gov.bd',
-  '$2b$10$KveaowE1.mJgWY6RJxI6e.lRZEF/jU4BJkyqBITHx8FFyAnzEDj8a',
+  @admin_user_id,
+  'eduauthregistry@gmail.com',
+  '$2b$12$LqlScToZO6isyV.bkHIRQ.xFQI1Nwg3sA6FIzGhvd/fp0PPE8A2QK',
+  NOW(),
   'admin',
   'active',
   1
 );
+INSERT INTO admins (admin_id, user_id, full_name)
+VALUES (UUID(), @admin_user_id, 'EduAuth Registry Admin');

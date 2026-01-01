@@ -13,7 +13,7 @@ const protect = async (req, res, next) => {
             try {
                 // 1. Fetch User AND their current Status from DB (Don't trust the token alone)
                 const [users] = await connection.execute(
-                    'SELECT user_id, email, role, status FROM users WHERE user_id = ?', 
+                    'SELECT user_id, email, role, status, password_changed_at FROM users WHERE user_id = ?', 
                     [decoded.id]
                 );
 
@@ -23,6 +23,15 @@ const protect = async (req, res, next) => {
 
                 const user = users[0];
 
+                // Invalidate tokens issued before the last password change
+                if (decoded.iat && user.password_changed_at) {
+                    const tokenIssuedAt = new Date(decoded.iat * 1000);
+                    const passwordChangedAt = new Date(user.password_changed_at);
+                    if (passwordChangedAt > tokenIssuedAt) {
+                        return res.status(401).json({ message: 'Session expired. Please log in again.' });
+                    }
+                }
+
                 // 2. Global Status Check
                 if (user.status !== 'active') {
                     return res.status(403).json({ message: `Access denied. Your account status is: ${user.status}` });
@@ -31,12 +40,12 @@ const protect = async (req, res, next) => {
                 // 3. If Institution, check if they are "Blocked" from issuing
                 if (user.role === 'institution') {
                     const [instData] = await connection.execute(
-                        'SELECT institution_id, can_issue_certificates FROM institutions WHERE user_id = ?',
+                        'SELECT institution_id, can_issue FROM institutions WHERE user_id = ?',
                         [user.user_id]
                     );
                     if (instData.length > 0) {
                         user.institution_id = instData[0].institution_id;
-                        user.can_issue = instData[0].can_issue_certificates;
+                        user.can_issue = instData[0].can_issue;
                     }
                 }
 
